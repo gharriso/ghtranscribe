@@ -5,7 +5,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$REPO_DIR/.venv"
-OLLAMA_MODEL="${GHTRANSCRIBE_OLLAMA_MODEL:-gpt-oss:latest}"
+OLLAMA_MODEL="${GHTRANSCRIBE_OLLAMA_MODEL:-beam:cloud}"
 
 echo "==> Checking Homebrew"
 if ! command -v brew >/dev/null 2>&1; then

@@ -11,7 +11,7 @@ Usage:
 Pipeline:
     1. whisperx transcribes the audio, then diarize.py labels speakers
        (pyannote, on the GPU; skipped with a warning if it fails).
-    2. The transcript is sent to a local Ollama model for a summary
+    2. The transcript is sent to an Ollama model for a summary
        + notable observations.
     3. Transcript and summary are written next to the source recording,
        along with a PDF of the summary.
@@ -49,7 +49,11 @@ def _default_whisperx_bin() -> str:
 
 WHISPERX_BIN = os.environ.get("WHISPERX_BIN", _default_whisperx_bin())
 WHISPER_MODEL = os.environ.get("WHISPERX_MODEL", "large-v3")
-OLLAMA_MODEL = os.environ.get("GHTRANSCRIBE_OLLAMA_MODEL", "gpt-oss:latest")
+OLLAMA_MODEL = os.environ.get("GHTRANSCRIBE_OLLAMA_MODEL", "beam:cloud")
+# Low temperature keeps the summary faithful to the transcript.
+OLLAMA_TEMPERATURE = float(os.environ.get("GHTRANSCRIBE_OLLAMA_TEMPERATURE", "0.2"))
+# Optional reasoning effort for thinking models (e.g. low/medium/high).
+OLLAMA_THINK = os.environ.get("GHTRANSCRIBE_OLLAMA_THINK")
 
 DIARIZE = os.environ.get("GHTRANSCRIBE_DIARIZE", "1") != "0"
 DIARIZE_SCRIPT = Path(__file__).resolve().parent / "diarize.py"
@@ -58,8 +62,25 @@ MAX_SPEAKERS = os.environ.get("GHTRANSCRIBE_MAX_SPEAKERS")
 
 SUMMARY_PROMPT = (
     "You are given the transcript of a recorded conversation. "
-    "Write a clear, well-organized summary covering the main topics discussed "
-    "and any decisions or action items. "
+    "Start with a section titled 'Executive Summary': 4-5 bullet points "
+    "giving the most important takeaways (key outcomes, decisions and action "
+    "items) so a reader gets the gist at a glance.\n\n"
+    "After that, write a comprehensive summary. Completeness matters more than "
+    "brevity: the reader will rely on this summary instead of the transcript, "
+    "so nothing of substance may be left out, even if it was mentioned only "
+    "briefly or in passing.\n\n"
+    "Work through the transcript from start to finish and make sure the "
+    "summary includes:\n"
+    "- Every topic discussed, in the order it came up, with the key details.\n"
+    "- Every question asked and the answer given (or note that it went "
+    "unanswered). Short exchanges count -- do not skip them.\n"
+    "- All specifics: names, numbers, measurements, dates, places, "
+    "medications, doses, durations, tests, referrals, costs.\n"
+    "- All advice, instructions, caveats and warnings given.\n"
+    "- All decisions made and action items, with who is responsible.\n\n"
+    "Organize the summary under clear headings. Do not add facts that are not "
+    "in the transcript. If part of the transcript is garbled or unclear, say "
+    "so rather than guessing.\n\n"
     "Then add a short section titled 'Observations' with any comments you "
     "think are worthwhile -- e.g. open questions, risks, inconsistencies, or "
     "follow-ups the speakers may have missed.\n\n"
@@ -209,11 +230,18 @@ OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 def summarize_with_ollama(transcript: str) -> str:
     prompt = SUMMARY_PROMPT.format(transcript=transcript)
     print(f"Sending transcript to ollama ({OLLAMA_MODEL}) for summarization ...")
-    payload = json.dumps({
+    # Size the context window to the prompt (roughly 4 chars per token) plus
+    # room for the summary, so Ollama never silently truncates the transcript.
+    num_ctx = max(16384, len(prompt) // 3 + 8192)
+    body = {
         "model": OLLAMA_MODEL,
         "prompt": prompt,
         "stream": False,
-    }).encode()
+        "options": {"temperature": OLLAMA_TEMPERATURE, "num_ctx": num_ctx},
+    }
+    if OLLAMA_THINK:
+        body["think"] = OLLAMA_THINK
+    payload = json.dumps(body).encode()
     req = urllib.request.Request(
         f"{OLLAMA_HOST}/api/generate",
         data=payload,
@@ -301,8 +329,9 @@ def markdown_to_html(text: str) -> str:
 
 def create_apple_note(title: str, summary_markdown: str) -> None:
     # A prior AppleEvent timeout can still leave the note created server-side
-    # even though the call reports failure, so skip creation if a note with
-    # this exact title already exists rather than risk a duplicate.
+    # even though the call reports failure, so if a note with this exact title
+    # already exists, update its body (e.g. after a --force re-summarize)
+    # rather than risk a duplicate.
     script = """
     on run argv
         set theTitle to item 1 of argv
@@ -310,8 +339,13 @@ def create_apple_note(title: str, summary_markdown: str) -> None:
         with timeout of 180 seconds
             tell application "Notes"
                 tell account "iCloud"
-                    if not (exists (notes of folder "Notes" whose name is theTitle)) then
+                    set existing to (notes of folder "Notes" whose name is theTitle)
+                    if (count of existing) > 0 then
+                        set body of item 1 of existing to theBody
+                        return "Updated"
+                    else
                         make new note at folder "Notes" with properties {name:theTitle, body:theBody}
+                        return "Created"
                     end if
                 end tell
             end tell
@@ -319,10 +353,11 @@ def create_apple_note(title: str, summary_markdown: str) -> None:
     end run
     """
     html_body = note_html(title, summary_markdown)
-    subprocess.run(
+    result = subprocess.run(
         ["osascript", "-e", script, title, html_body],
-        check=True,
+        check=True, capture_output=True, text=True,
     )
+    print(f"{result.stdout.strip() or 'Saved'} Apple Note: {title}")
 
 
 def process_recording(audio: Path, force: bool = False) -> None:
@@ -352,7 +387,6 @@ def process_recording(audio: Path, force: bool = False) -> None:
     note_title = f"Voice memo summary - {audio.parent.name} {audio.stem}"
     create_summary_pdf(pdf_path(audio), note_title, summary)
     create_apple_note(note_title, summary)
-    print(f"Created Apple Note: {note_title}")
 
 
 def main():

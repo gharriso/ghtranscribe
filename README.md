@@ -10,8 +10,8 @@ folder.
    Silicon GPU). The transcript is written as speaker turns:
    `[0:01:23] Speaker 2: ...`. If diarization fails, the recording is still
    transcribed and summarized, just without speaker labels.
-2. The transcript is sent to a local [Ollama](https://ollama.com) model
-   (`gpt-oss:latest` by default) for a summary plus any observations worth
+2. The transcript is sent to an [Ollama](https://ollama.com) model
+   (`beam:cloud` by default) for a summary plus any observations worth
    flagging.
 3. The transcript and summary are written next to the source recording as
    `<name>_transcript.txt` and `<name>_summary.txt`, plus
@@ -57,4 +57,8 @@ access to Notes -- approve that prompt.
 - `GHTRANSCRIBE_DIARIZE_DEVICE` -- override the diarization device (default
   `mps` when available, else `cpu`).
 - `GHTRANSCRIBE_OLLAMA_MODEL` -- Ollama model used for summarization
-  (default `gpt-oss:latest`).
+  (default `beam:cloud`).
+- `GHTRANSCRIBE_OLLAMA_TEMPERATURE` -- sampling temperature for the
+  summary (default `0.2`).
+- `GHTRANSCRIBE_OLLAMA_THINK` -- optional reasoning effort for thinking
+  models, e.g. `high` (default: the model's own default).
