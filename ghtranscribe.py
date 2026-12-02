@@ -242,14 +242,28 @@ def summarize_with_ollama(transcript: str) -> str:
     if OLLAMA_THINK:
         body["think"] = OLLAMA_THINK
     payload = json.dumps(body).encode()
-    req = urllib.request.Request(
-        f"{OLLAMA_HOST}/api/generate",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req) as resp:
-        data = json.loads(resp.read())
-    return data["response"].strip()
+    # Thinking models occasionally spend their whole turn reasoning and return
+    # an empty response; retry rather than silently saving a blank summary.
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(
+            f"{OLLAMA_HOST}/api/generate",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req) as resp:
+            data = json.loads(resp.read())
+        summary = data.get("response", "").strip()
+        if summary:
+            return summary
+        print(
+            f"ollama returned an empty summary (attempt {attempt}/{attempts}, "
+            f"done_reason={data.get('done_reason')!r}, "
+            f"thinking={len(data.get('thinking') or '')} chars)"
+        )
+    # Raise (not sys.exit) so the watcher logs it, leaves the recording
+    # unprocessed, and moves on -- it will be retried on the next poll.
+    raise RuntimeError(f"ollama returned an empty summary after {attempts} attempts")
 
 
 def output_paths(audio: Path) -> tuple[Path, Path]:
